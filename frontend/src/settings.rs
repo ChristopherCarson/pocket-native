@@ -189,9 +189,6 @@ pub struct Settings {
     pub cursor: Cursor,
     pub buttons: Buttons,
     pub left_stick: Stick,
-    /// use the left stick for the 3DS d-pad regardless of left_stick.
-    #[serde(rename = "DPAD_ONLY")]
-    pub dpad_only: bool,
     /// the d-pad as the circle pad or the touch cursor, for handhelds short
     /// of sticks.
     pub dpad: Dpad,
@@ -229,7 +226,6 @@ impl Default for Settings {
             cursor: Cursor::Auto,
             buttons: Buttons::Nintendo,
             left_stick: Stick::CirclePad,
-            dpad_only: true,
             dpad: Dpad::Dpad,
             right_stick: RightStick::Cursor,
             reverse_tilt_x: false,
@@ -237,12 +233,6 @@ impl Default for Settings {
             touch_controls: cfg!(target_os = "android"),
             name: "Player".into(),
         }
-    }
-}
-
-impl Settings {
-    pub fn effective_left_stick(&self) -> Stick {
-        if self.dpad_only { Stick::Dpad } else { self.left_stick }
     }
 }
 

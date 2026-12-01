@@ -150,7 +150,7 @@ report.
 | A / B / X / Y | A / B / X / Y |
 | L1 / R1 | L / R |
 | D-pad | D-pad |
-| Left stick | D-pad by default, or the circle pad or touch cursor (**Controls > Left stick**) |
+| Left stick | Circle pad, or the D-pad or the touch cursor (**Controls > Left stick**) |
 | Right stick | Moves the touch cursor |
 | R2 | Touches the bottom screen under the cursor |
 | R3 | Switches the right stick to the C-stick, with L2 and R2 as ZL and ZR, and back |
@@ -167,12 +167,6 @@ report.
 | FN + Select | Switches the D-pad between D-pad, circle pad and touch cursor |
 
 On a handheld with no FN button, L3 does what FN does.
-
-The global `settings.toml` option `DPAD_ONLY = true` maps the left stick to
-the D-pad, without analog circle-pad input from the stick. Set it to `false`
-to use the saved **Controls > Left stick** choice; changing that menu choice
-also updates `DPAD_ONLY`. The file is in `POCKET_NATIVE_CONFIG` when set,
-otherwise in `pocket-native` under the XDG configuration directory.
 
 **Controls > Button mapping** puts any of your handheld's buttons on each
 3DS button, for each game.
