@@ -560,7 +560,7 @@ pub fn run(mut args: Vec<String>) {
         let step = input::cursor_step(settings.touch_speed);
         if c_stick || !keys.contains(&L2) {
             let (mut across, mut down) = if settings.dpad == Dpad::Touch { input::dpad(&keys) } else { (0.0, 0.0) };
-            if settings.left_stick == Stick::Touch {
+            if settings.effective_left_stick() == Stick::Touch {
                 (across, down) = (across + input::stick(axes[0]), down + input::stick(axes[1]));
             }
             let (x, y) = if c_stick { (0.0, 0.0) } else { (input::stick(axes[3]), input::stick(axes[4])) };
@@ -588,6 +588,9 @@ pub fn run(mut args: Vec<String>) {
                     touching = true;
                 }
             }
+        }
+        if probe.is_some() {
+            probe::Probe::set_frame(frame_number);
         }
         if probe.is_some() && script.is_empty() {
             system.set_input(InputState { buttons: probe::Probe::buttons(frame_number), ..Default::default() });

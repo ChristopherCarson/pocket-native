@@ -695,14 +695,14 @@ pub fn controls(keys: &HashSet<u16>, axes: &[i32; 8], settings: &Settings, mappi
         }
     }
     let (x, y) = match dpad(keys) {
-        (across, down) if settings.dpad == Dpad::CirclePad && (across, down) != (0.0, 0.0) => (across, -down),
+        (across, down) if !settings.dpad_only && settings.dpad == Dpad::CirclePad && (across, down) != (0.0, 0.0) => (across, -down),
         _ if RADIAL.load(std::sync::atomic::Ordering::Relaxed) => {
             let (x, y) = circle(axes[0], axes[1]);
             (x, -y)
         }
         _ => (stick(axes[0]), -stick(axes[1])),
     };
-    match settings.left_stick {
+    match settings.effective_left_stick() {
         Stick::CirclePad => (buttons, x, y),
         Stick::Dpad => {
             for (pushed, button) in [(x < -0.5, PadState::LEFT), (x > 0.5, PadState::RIGHT), (y > 0.5, PadState::UP), (y < -0.5, PadState::DOWN)] {
@@ -710,7 +710,13 @@ pub fn controls(keys: &HashSet<u16>, axes: &[i32; 8], settings: &Settings, mappi
                     buttons |= button;
                 }
             }
-            (buttons, 0.0, 0.0)
+            let (circle_x, circle_y) = if settings.dpad_only && settings.dpad == Dpad::CirclePad {
+                let (across, down) = dpad(keys);
+                (across, -down)
+            } else {
+                (0.0, 0.0)
+            };
+            (buttons, circle_x, circle_y)
         }
         Stick::Touch => (buttons, 0.0, 0.0),
     }
@@ -873,5 +879,49 @@ mod tests {
         assert_eq!(pressed(&[START]), PadState::empty());
         // B as the controls have it, from the handheld's A under Xbox
         assert_eq!(pressed(&[A]), PadState::B);
+    }
+
+    #[test]
+    fn dpad_only_maps_the_stick_and_preserves_the_physical_dpad() {
+        use crate::settings::{Dpad, Settings, Stick};
+        use zakuro_core::services::hid::PadState;
+        let mut settings: Settings = toml::from_str("DPAD_ONLY = true\nleft_stick = 'Touch'").unwrap();
+        let mapping = std::collections::BTreeMap::new();
+        for (x, y, expected) in [
+            (-1800, 0, PadState::LEFT),
+            (1800, 0, PadState::RIGHT),
+            (0, -1800, PadState::UP),
+            (0, 1800, PadState::DOWN),
+            (-1800, -1800, PadState::LEFT | PadState::UP),
+            (0, 0, PadState::empty()),
+        ] {
+            let (buttons, cx, cy) = super::controls(&HashSet::new(), &[x, y, 0, 0, 0, 0, 0, 0], &settings, &mapping);
+            assert_eq!(buttons, expected);
+            assert_eq!((cx, cy), (0.0, 0.0));
+        }
+        let (buttons, _, _) = super::controls(&HashSet::from([RIGHT]), &[0; 8], &settings, &mapping);
+        assert_eq!(buttons, PadState::RIGHT);
+
+        settings.dpad = Dpad::CirclePad;
+        let (buttons, cx, cy) = super::controls(&HashSet::from([RIGHT]), &[-1800, 0, 0, 0, 0, 0, 0, 0], &settings, &mapping);
+        assert_eq!(buttons, PadState::LEFT);
+        assert_eq!((cx, cy), (1.0, 0.0));
+
+        settings.dpad_only = false;
+        settings.left_stick = Stick::CirclePad;
+        settings.dpad = Dpad::Dpad;
+        let (buttons, cx, cy) = super::controls(&HashSet::new(), &[1800, 0, 0, 0, 0, 0, 0, 0], &settings, &mapping);
+        assert_eq!(buttons, PadState::empty());
+        assert_eq!((cx, cy), (1.0, 0.0));
+    }
+
+    #[test]
+    fn dpad_only_setting_defaults_on_and_can_be_disabled() {
+        use crate::settings::Settings;
+        let default: Settings = toml::from_str("").unwrap();
+        assert!(default.dpad_only);
+        let disabled: Settings = toml::from_str("DPAD_ONLY = false").unwrap();
+        assert!(!disabled.dpad_only);
+        assert!(toml::to_string(&default).unwrap().contains("DPAD_ONLY = true"));
     }
 }

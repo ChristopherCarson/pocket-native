@@ -876,6 +876,10 @@ impl System {
     fn end_frame(&mut self) {
         dual::touched();
         self.frames += 1;
+        if self.services.uds.enabled {
+            services::dlp::poll(self);
+            services::uds::poll(self);
+        }
         if dual::any_active() && self.frames.is_multiple_of(600) {
             dual::report();
         }

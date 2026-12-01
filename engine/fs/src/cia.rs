@@ -29,6 +29,46 @@ impl Cia {
         data.len() >= HEADER_SIZE as usize && data[..4] == HEADER_SIZE.to_le_bytes()
     }
 
+    /// Reads the optional plaintext CIA icon metadata without opening content.
+    pub fn icon_metadata(data: &[u8], expected_title: u64) -> Result<&[u8], FsError> {
+        let r = Reader::new(data);
+        if !Self::detect(data) {
+            return Err(FsError::BadCia("invalid CIA header"));
+        }
+        let align = |value: u64| value.checked_add(ALIGN - 1).map(|value| value & !(ALIGN - 1))
+            .ok_or(FsError::BadCia("section offset overflow"));
+        let certificates = r.u32(0x08)? as u64;
+        let ticket = r.u32(0x0C)? as u64;
+        let tmd_size = r.u32(0x10)? as u64;
+        let meta_size = r.u32(0x14)? as u64;
+        let content_size = r.u64(0x18)?;
+        let add = |a: u64, b: u64| a.checked_add(b).ok_or(FsError::BadCia("section offset overflow"));
+        let tmd_offset = align(add(align(add(align(HEADER_SIZE as u64)?, certificates)?)?, ticket)?)?;
+        let content_offset = align(add(tmd_offset, tmd_size)?)?;
+        let meta_offset = align(add(content_offset, content_size)?)?;
+        let range = |offset: u64, size: u64| -> Result<&[u8], FsError> {
+            let start = usize::try_from(offset).map_err(|_| FsError::BadCia("section offset too large"))?;
+            let length = usize::try_from(size).map_err(|_| FsError::BadCia("section size too large"))?;
+            r.bytes(start, length)
+        };
+        let tmd = Reader::new(range(tmd_offset, tmd_size)?);
+        let signature = match tmd.u32_be(0)? & 0xFFFF {
+            0 | 3 => 0x240,
+            1 | 4 => 0x140,
+            2 | 5 => 0x80,
+            _ => return Err(FsError::BadCia("unknown TMD signature type")),
+        };
+        if tmd.at(signature)?.u64_be(0x4C)? != expected_title {
+            return Err(FsError::BadCia("child title ID does not match"));
+        }
+        let meta = Reader::new(range(meta_offset, meta_size)?);
+        let icon = meta.bytes(0x400, 0x36C0)?;
+        if &icon[..4] != b"SMDH" {
+            return Err(FsError::BadCia("missing SMDH metadata"));
+        }
+        Ok(icon)
+    }
+
     pub fn parse(data: &[u8]) -> Result<Cia, FsError> {
         let r = Reader::new(data);
         let align = |n: u64| n.next_multiple_of(ALIGN);

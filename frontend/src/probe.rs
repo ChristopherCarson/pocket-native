@@ -113,12 +113,15 @@ impl Probe {
 
     /// A for twenty frames out of forty, Start in place of every tenth.
     pub fn buttons(frame: u64) -> PadState {
-        FRAME.store(frame, std::sync::atomic::Ordering::Relaxed);
         match (frame / 20 % 2, frame / 20 % 20) {
             (0, 10) => PadState::START,
             (0, _) => PadState::A,
             _ => PadState::empty(),
         }
+    }
+
+    pub fn set_frame(frame: u64) {
+        FRAME.store(frame, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// the frames to keep the screens of, eight through the run.

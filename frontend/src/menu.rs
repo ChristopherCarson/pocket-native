@@ -271,7 +271,7 @@ fn label(field: Field, settings: &Settings, game: &GameSettings, profile: &Profi
         Field::Buttons => ("A/B layout", format!("{:?}", settings.buttons)),
         Field::LeftStick => (
             "Left stick",
-            match settings.left_stick {
+            match settings.effective_left_stick() {
                 Stick::CirclePad => "Circle pad",
                 Stick::Dpad => "D-pad",
                 Stick::Touch => "Touch cursor",
@@ -352,7 +352,10 @@ fn change(field: Field, by: isize, settings: &mut Settings, game: &mut GameSetti
         Field::TouchSpeed => settings.touch_speed = step(&[Speed::Slow, Speed::Normal, Speed::Fast], settings.touch_speed, by),
         Field::Cursor => settings.cursor = step(&[Cursor::Auto, Cursor::Shown, Cursor::Hidden], settings.cursor, by),
         Field::Buttons => settings.buttons = step(&[Buttons::Nintendo, Buttons::Xbox], settings.buttons, by),
-        Field::LeftStick => settings.left_stick = step(&[Stick::CirclePad, Stick::Dpad, Stick::Touch], settings.left_stick, by),
+        Field::LeftStick => {
+            settings.left_stick = step(&[Stick::CirclePad, Stick::Dpad, Stick::Touch], settings.effective_left_stick(), by);
+            settings.dpad_only = settings.left_stick == Stick::Dpad;
+        }
         Field::Dpad => settings.dpad = step(&[Dpad::Dpad, Dpad::CirclePad, Dpad::Touch], settings.dpad, by),
         Field::RightStick => settings.right_stick = step(&[RightStick::Cursor, RightStick::CStick], settings.right_stick, by),
         Field::ReverseTiltX => settings.reverse_tilt_x = !settings.reverse_tilt_x,
@@ -867,5 +870,17 @@ mod tests {
         menu.back(&profile);
         let fields: Vec<Field> = sections(Page::Main, &profile).into_iter().flat_map(|(_, fields)| fields).collect();
         assert_eq!(fields[menu.cursor], Field::Mapping);
+    }
+
+    #[test]
+    fn changing_the_left_stick_updates_dpad_only() {
+        let (mut settings, mut game, profile) = (Settings::default(), GameSettings::default(), Profile::default());
+        assert_eq!(label(Field::LeftStick, &settings, &game, &profile).1, "D-pad");
+        change(Field::LeftStick, 1, &mut settings, &mut game, &profile);
+        assert_eq!(settings.effective_left_stick(), Stick::Touch);
+        assert!(!settings.dpad_only);
+        change(Field::LeftStick, -1, &mut settings, &mut game, &profile);
+        assert_eq!(settings.effective_left_stick(), Stick::Dpad);
+        assert!(settings.dpad_only);
     }
 }

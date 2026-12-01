@@ -4,6 +4,7 @@ pub mod apt;
 pub mod boss;
 pub mod cam;
 pub mod cecd;
+pub mod dlp;
 pub mod err;
 pub mod cfg;
 pub mod dsp;
@@ -27,6 +28,7 @@ pub mod shared_font;
 pub mod host_archive;
 pub mod srv;
 pub mod system_archives;
+pub mod uds;
 pub mod y2r;
 
 use std::collections::BTreeMap;
@@ -77,6 +79,8 @@ pub struct ServiceState {
     pub cecd: cecd::CecdState,
     pub boss: boss::BossState,
     pub cam: cam::CamState,
+    pub dlp: dlp::DlpState,
+    pub uds: uds::UdsState,
     /// commands we logged as unimplemented, so the log stays readable and the
     /// diagnostics overlay can show what a title is actually asking for.
     pub unimplemented: BTreeMap<(String, u16), u32>,
@@ -117,6 +121,9 @@ pub fn handle_request(system: &mut System, target: Target) {
         "cecd:u" | "cecd:s" => cecd::handle(system, &buffer, header),
         "boss:U" | "boss:P" => boss::handle(system, &buffer, header),
         "cam:u" => cam::handle(system, &buffer, header),
+        "dlp:SRVR" if system.services.uds.enabled => dlp::handle(system, &buffer, header),
+        "dlp:FKCL" if system.services.uds.enabled => dlp::handle_client(system, &buffer, header),
+        "nwm::UDS" if system.services.uds.enabled => uds::handle(system, &buffer, header),
         _ => misc::handle(system, &buffer, header, &name),
     };
 
@@ -143,7 +150,7 @@ pub fn handle_request(system: &mut System, target: Target) {
             buffer.set(&mut system.memory, 1, 0);
             buffer.set(&mut system.memory, 2, descriptor);
             buffer.set(&mut system.memory, 3, addr);
-        } else if is_network_service(&name) {
+        } else if is_network_service(&name) || (matches!(name.as_str(), "dlp:SRVR" | "dlp:FKCL") && system.services.uds.enabled) {
             offline(system, &buffer, header, &name);
         } else {
             unimplemented(system, &buffer, header, &name);
@@ -184,13 +191,42 @@ fn offline(system: &mut System, buffer: &CommandBuffer, header: Header, service:
         .entry((service.to_owned(), command))
         .or_insert(0);
     *count += 1;
-    if *count == 1 {
+    if *count == 1 && service == "nwm::UDS" && std::env::var_os("ZAKURO_UDS_DEBUG").is_some() {
+        let normal = (1..=header.normal_params().min(8))
+            .map(|index| format!("0x{:08X}", buffer.get(&mut system.memory, index)))
+            .collect::<Vec<_>>();
+        let translate_start = 1 + header.normal_params();
+        let translate = (0..header.translate_params().min(8))
+            .map(|offset| {
+                let index = translate_start + offset;
+                format!("0x{:08X}", buffer.get(&mut system.memory, index))
+            })
+            .collect::<Vec<_>>();
+        log::info!(
+            "UDS debug {} (0x{command:04X}) normal=[{}] translate=[{}] reply={name} ({code})",
+            uds_command_name(command),
+            normal.join(", "),
+            translate.join(", "),
+        );
+    } else if *count == 1 && service == "nwm::UDS" && system.services.uds.enabled {
+        log::warn!("experimental nwm::UDS command 0x{command:04X} is not implemented; replying {name} ({code})");
+    } else if *count == 1 && service != "nwm::UDS" {
         log::warn!(
             "network service {service} command 0x{command:04X}: no network, replying \
              {name} ({code}) instead of stubbing success"
         );
     }
     buffer.reply_error(&mut system.memory, command, code.0);
+}
+
+fn uds_command_name(command: u16) -> &'static str {
+    match command {
+        0x000D => "GetNodeInformation",
+        0x000F => "StartScan",
+        0x001B => "InitializeWithVersion",
+        0x001D => "CreateNetwork2",
+        _ => "unknown",
+    }
 }
 
 /// default reply for a command we do not implement, success and zeroes.
@@ -253,6 +289,43 @@ pub(crate) mod tests {
         assert_eq!(is_registered(&mut system, 0x402), 0);
     }
 
+    /// local play hands Miis over wrapped: what one side wraps the other
+    /// unwraps back, nonce in place, and a tampered copy is refused.
+    #[test]
+    fn apt_unwrap_restores_wrapped_data() {
+        use crate::memory::{MemoryRegion, MemoryState, Permission};
+        let (mut system, buffer) = system_with_thread();
+        let addr = 0x1400_0000;
+        let block = system.memory.phys.allocate(MemoryRegion::Base, 0x1000).unwrap();
+        system.memory.map(addr, block.addr, 0x1000, Permission::RW, MemoryState::Private);
+        let plain: Vec<u8> = (0..96u8).collect();
+        assert!(system.memory.write_bytes_quiet(addr, &plain));
+        let call = |system: &mut System, command: u16, output_size: u32, input_size: u32, input: u32, output: u32| {
+            buffer.set(&mut system.memory, 0, Header::new(command, 4, 4).0);
+            for (index, value) in [output_size, input_size, 12, 8, input_size << 4 | 0xA, input, output_size << 4 | 0xC, output].into_iter().enumerate() {
+                buffer.set(&mut system.memory, index as u32 + 1, value);
+            }
+            handle_request(system, Target::service("APT:U".into(), 0));
+            buffer.get(&mut system.memory, 1)
+        };
+
+        assert_eq!(call(&mut system, 0x0046, 112, 96, addr, addr + 0x100), 0);
+        let mut wrapped = [0; 112];
+        assert!(system.memory.read_bytes_quiet(addr + 0x100, &mut wrapped));
+        assert_eq!(wrapped[..8], plain[12..20]);
+        assert_ne!(wrapped[8..20], plain[..12]);
+        assert_eq!(buffer.get(&mut system.memory, 2), 96 << 4 | 0xA);
+
+        assert_eq!(call(&mut system, 0x0047, 96, 112, addr + 0x100, addr + 0x200), 0);
+        let mut unwrapped = [0; 96];
+        assert!(system.memory.read_bytes_quiet(addr + 0x200, &mut unwrapped));
+        assert_eq!(unwrapped[..], plain[..]);
+
+        wrapped[20] ^= 1;
+        assert!(system.memory.write_bytes_quiet(addr + 0x100, &wrapped));
+        assert_ne!(call(&mut system, 0x0047, 96, 112, addr + 0x100, addr + 0x200), 0);
+    }
+
     pub(crate) fn system_with_thread() -> (System, CommandBuffer) {
         let mut system = System::new(Config::default());
         let id = system
@@ -277,6 +350,12 @@ pub(crate) mod tests {
 
         assert_eq!(buffer.header(&mut system.memory), Header::new(0x001B, 1, 0));
         assert_eq!(buffer.get(&mut system.memory, 1), 0xC941_1002);
+    }
+
+    #[test]
+    fn known_uds_command_name_is_identified() {
+        assert_eq!(uds_command_name(0x001B), "InitializeWithVersion");
+        assert_eq!(uds_command_name(0xFFFF), "unknown");
     }
 
     /// what needs the servers keeps its explicit "not connected".

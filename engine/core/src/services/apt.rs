@@ -181,6 +181,86 @@ fn relocate_font(data: &mut [u8], address: u32) {
     }
 }
 
+const CCM_NONCE: usize = 12;
+const CCM_MAC: usize = 16;
+/// Wrap/Unwrap's AES-CCM MAC check failing, as PS reports it.
+const CCM_VERIFY_FAILED: u32 = 0xC8E0_5001;
+const INVALID_WRAP: u32 = zakuro_common::result::errors::INVALID_COMBINATION.0;
+
+/// Pocket Native's own key in place of the console's keyslot: wrapped data
+/// only has to round-trip between Pocket Native instances, not real consoles.
+fn wrap_cipher() -> ccm::Ccm<aes::Aes128, ccm::consts::U16, ccm::consts::U12> {
+    use ccm::KeyInit;
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(b"Pocket Native APT wrap key");
+    ccm::Ccm::new(ccm::aead::generic_array::GenericArray::from_slice(&digest[..16]))
+}
+
+/// APT:Wrap (encrypt) and APT:Unwrap (decrypt): the nonce, taken from or put
+/// back at nonce_offset, leads the wrapped form and a CCM MAC ends it.
+fn wrap(system: &mut System, buffer: &CommandBuffer, encrypt: bool) {
+    use ccm::aead::AeadInPlace;
+    let command = if encrypt { 0x0046 } else { 0x0047 };
+    let output_size = buffer.get(&mut system.memory, 1) as usize;
+    let input_size = buffer.get(&mut system.memory, 2) as usize;
+    let nonce_offset = buffer.get(&mut system.memory, 3) as usize;
+    let nonce_size = match buffer.get(&mut system.memory, 4) as usize {
+        size if size < CCM_NONCE => size & !3,
+        _ => CCM_NONCE,
+    };
+    let (input_descriptor, input) = (buffer.get(&mut system.memory, 5), buffer.get(&mut system.memory, 6));
+    let (output_descriptor, output) = (buffer.get(&mut system.memory, 7), buffer.get(&mut system.memory, 8));
+    let plain_size = if encrypt { input_size } else { output_size };
+    log::debug!("apt: {} {input_size} bytes, nonce {nonce_size} at {nonce_offset}", if encrypt { "Wrap" } else { "Unwrap" });
+    let sizes_match = if encrypt { output_size == input_size + CCM_MAC } else { input_size == output_size + CCM_MAC };
+    if !sizes_match || input_size > 0x10_0000 || nonce_offset + nonce_size > plain_size
+        || input_descriptor != (input_size as u32) << 4 | 0xA || output_descriptor != (output_size as u32) << 4 | 0xC
+    {
+        buffer.reply_error(&mut system.memory, command, INVALID_WRAP);
+        return;
+    }
+    let mut data = vec![0; input_size];
+    if !system.memory.read_bytes_quiet(input, &mut data) {
+        buffer.reply_error(&mut system.memory, command, INVALID_WRAP);
+        return;
+    }
+    let mut nonce = [0; CCM_NONCE];
+    let cipher = wrap_cipher();
+    let result = if encrypt {
+        nonce[..nonce_size].copy_from_slice(&data[nonce_offset..nonce_offset + nonce_size]);
+        let mut body: Vec<u8> = data[..nonce_offset].iter().chain(&data[nonce_offset + nonce_size..]).copied().collect();
+        let tag = cipher.encrypt_in_place_detached((&nonce).into(), &[], &mut body).expect("CCM accepts the sizes");
+        let mut wrapped = nonce[..nonce_size].to_vec();
+        wrapped.extend_from_slice(&body);
+        wrapped.extend_from_slice(&tag);
+        Some(wrapped)
+    } else {
+        nonce[..nonce_size].copy_from_slice(&data[..nonce_size]);
+        let (body, tag) = data[nonce_size..].split_at_mut(input_size - nonce_size - CCM_MAC);
+        cipher.decrypt_in_place_detached((&nonce).into(), &[], body, (&*tag).into()).ok().map(|()| {
+            let mut plain = body[..nonce_offset].to_vec();
+            plain.extend_from_slice(&nonce[..nonce_size]);
+            plain.extend_from_slice(&body[nonce_offset..]);
+            plain
+        })
+    };
+    let Some(result) = result else {
+        log::warn!("apt: Unwrap of {input_size} bytes failed its MAC check");
+        buffer.reply_error(&mut system.memory, command, CCM_VERIFY_FAILED);
+        return;
+    };
+    if !system.memory.write_bytes_quiet(output, &result) {
+        buffer.reply_error(&mut system.memory, command, INVALID_WRAP);
+        return;
+    }
+    buffer.set(&mut system.memory, 0, Header::new(command, 1, 4).0);
+    buffer.set(&mut system.memory, 1, 0);
+    buffer.set(&mut system.memory, 2, input_descriptor);
+    buffer.set(&mut system.memory, 3, input);
+    buffer.set(&mut system.memory, 4, output_descriptor);
+    buffer.set(&mut system.memory, 5, output);
+}
+
 pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bool {
     let command = header.command_id();
     match command {
@@ -456,8 +536,12 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
         }
         // ReceiveDeliverArg / SetWirelessRebootInfo and the rest of the
         // hand-off machinery.
-        0x0035 | 0x0045 | 0x0046 | 0x0047 => {
+        0x0035 | 0x0045 => {
             buffer.reply(&mut system.memory, command, &[0, 0]);
+            true
+        }
+        0x0046 | 0x0047 if header == Header::new(command, 4, 4) => {
+            wrap(system, buffer, command == 0x0046);
             true
         }
         // AppletUtility -> result plus one output word.

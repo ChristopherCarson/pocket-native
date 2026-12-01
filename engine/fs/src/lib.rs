@@ -3,6 +3,7 @@
 //! .code.
 
 pub mod cia;
+pub mod dlp;
 pub mod exefs;
 pub mod lz77;
 pub mod ncch;
